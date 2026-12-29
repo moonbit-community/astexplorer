@@ -1,0 +1,146 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+  "moonbitlang/core/path",
+}
+----
+
+///|
+/// Squash-merge the latest website branch into the stable branch and deploy it.
+
+///|
+async fn cleanup(working_dir : String, target_path : String) -> Unit {
+  if @fs.exists(target_path) {
+    println("Cleaning up worktree")
+    ignore(
+      @process.run(
+        "git",
+        ["worktree", "remove", "-f", target_path],
+        cwd=working_dir,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+  }
+}
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() > 1 && (args[1] == "--help" || args[1] == "-h") {
+    println(
+      "Usage: moon run scripts/publish-latest.mbtx -- [remote] [latest_branch] [stable_branch]",
+    )
+    return
+  }
+  let remote = if args.length() > 1 && !args[1].is_empty() {
+    args[1]
+  } else {
+    "server"
+  }
+  let latest_branch = if args.length() > 2 && !args[2].is_empty() {
+    args[2]
+  } else {
+    "website-latest"
+  }
+  let stable_branch = if args.length() > 3 && !args[3].is_empty() {
+    args[3]
+  } else {
+    "website-stable"
+  }
+  let working_dir = @fs.realpath(".")
+  let base_name = @path.Path(working_dir).basename().to_owned()
+  let target_path = @path.Path(working_dir)
+    .dirname()
+    .join(@path.Path("\{base_name}_\{stable_branch}"))
+    .to_string()
+  let deploy_script = @path.Path(working_dir)
+    .join(@path.Path("scripts/deploy.mbtx"))
+    .to_string()
+  let mut exit_code = 0
+  try {
+    println("Creating worktree for \{stable_branch}...")
+    ignore(
+      @process.run(
+        "git",
+        ["worktree", "add", target_path, stable_branch],
+        cwd=working_dir,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    println("Merging \{latest_branch} into \{stable_branch}...")
+    ignore(
+      @process.run(
+        "git",
+        ["merge", "--squash", "--strategy-option=theirs", latest_branch],
+        cwd=target_path,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    let diff_res = @process.run(
+      "git",
+      ["diff", "--cached", "--quiet"],
+      cwd=target_path,
+      accepted_exit_code=code => code == 0 || code == 1,
+    )
+    if diff_res.exit_code != 0 {
+      ignore(
+        @process.run(
+          "git",
+          ["commit", "-m", "Publish"],
+          cwd=target_path,
+          stdin=Inherit,
+          stdout=Inherit,
+          stderr=Inherit,
+          accepted_exit_code=code => code == 0,
+        ),
+      )
+      ignore(
+        @process.run(
+          "moon",
+          ["run", deploy_script, "--", remote, stable_branch],
+          cwd=target_path,
+          stdin=Inherit,
+          stdout=Inherit,
+          stderr=Inherit,
+          accepted_exit_code=code => code == 0,
+        ),
+      )
+    } else {
+      println("Nothing to do")
+    }
+  } catch {
+    @process.CommandFailed(code, ..) => exit_code = code
+    err => {
+      @stdio.stderr.text.write("publish-latest failed: \{err}\n")
+      exit_code = 1
+    }
+  }
+  cleanup(working_dir, target_path) catch {
+    @process.CommandFailed(code, ..) => {
+      @stdio.stderr.text.write("cleanup failed with exit code \{code}\n")
+      if exit_code == 0 {
+        exit_code = code
+      }
+    }
+    err => {
+      @stdio.stderr.text.write("cleanup failed: \{err}\n")
+      if exit_code == 0 {
+        exit_code = 1
+      }
+    }
+  }
+  if exit_code != 0 {
+    @env.exit(exit_code)
+  }
+}

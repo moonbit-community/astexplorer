@@ -9,6 +9,9 @@ stages:
 build-dev:
   image: node:lts
   stage: build-dev
+  before_script:
+    - export PATH="$HOME/.moon/bin:$PATH"
+    - command -v moon >/dev/null 2>&1 || curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
   cache:
     key: build
     paths:
@@ -18,7 +21,7 @@ build-dev:
     - yarn install --frozen-lockfile
     - yarn build-dev
     - cd ..
-    - ./scripts/inject-rev.sh out/index.html
+    - moon run scripts/inject-rev.mbtx -- out/index.html
   artifacts:
     expire_in: 1 days
     paths:
@@ -78,12 +81,15 @@ build-prod:
   image: node:lts
   stage: build-prod
   dependencies: []
+  before_script:
+    - export PATH="$HOME/.moon/bin:$PATH"
+    - command -v moon >/dev/null 2>&1 || curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
   script:
     - cd website/
     - yarn install --frozen-lockfile
     - yarn build
     - cd ..
-    - ./scripts/inject-rev.sh out/index.html
+    - moon run scripts/inject-rev.mbtx -- out/index.html
   cache:
     key: build
     paths:
@@ -102,8 +108,11 @@ staging:
   variables:
     GIT_STRATEGY: none
     deploy_path: /data/astexplorer/website-new/staging/
+  before_script:
+    - export PATH="$HOME/.moon/bin:$PATH"
+    - command -v moon >/dev/null 2>&1 || curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
   script:
-    - ./scripts/check-conflicts.sh out/ $deploy_path
+    - moon run scripts/check-conflicts.mbtx -- out/ $deploy_path
     - rsync -rv out/ $deploy_path
     - rm -rf out/
   environment:
@@ -120,8 +129,11 @@ production:
     - build-prod
   variables:
     deploy_path: /data/astexplorer/website-production/
+  before_script:
+    - export PATH="$HOME/.moon/bin:$PATH"
+    - command -v moon >/dev/null 2>&1 || curl -fsSL https://cli.moonbitlang.com/install/unix.sh | bash
   script:
-    - ./scripts/check-conflicts.sh out/ $deploy_path
+    - moon run scripts/check-conflicts.mbtx -- out/ $deploy_path
     - rsync -rv out/ $deploy_path
     - rm -rf out/
   environment:

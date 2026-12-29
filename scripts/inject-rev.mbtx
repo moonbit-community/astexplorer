@@ -1,0 +1,47 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+/// Replace `@@COMMIT@@` in the target file with a link to the current Git commit.
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() > 1 && (args[1] == "--help" || args[1] == "-h") {
+    println("Usage: moon run scripts/inject-rev.mbtx -- <file>")
+    return
+  }
+  if args.length() < 2 {
+    @stdio.stderr.text.write(
+      "Usage: moon run scripts/inject-rev.mbtx -- <file>\n",
+    )
+    @env.exit(1)
+  }
+  let target_file = args[1]
+  try {
+    let res = @process.run(
+      "git",
+      ["rev-parse", "--short", "HEAD"],
+      stdout=Collect,
+      stderr=Inherit,
+      accepted_exit_code=code => code == 0,
+    )
+    let rev = res.stdout_text().trim().to_owned()
+    let content = @fs.read_text(target_file)
+    let replacement = "Build: <a href='https://github.com/fkling/astexplorer/commits/\{rev}'>\{rev}</a>"
+    let updated = content.replace_all(old="@@COMMIT@@", new=replacement)
+    @fs.write_text(target_file, updated, create_mode=CreateOrTruncate)
+  } catch {
+    @process.CommandFailed(code, ..) => @env.exit(code)
+    err => {
+      @stdio.stderr.text.write("inject-rev failed: \{err}\n")
+      @env.exit(1)
+    }
+  }
+}

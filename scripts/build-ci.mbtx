@@ -1,0 +1,70 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+  "moonbitlang/core/path",
+}
+----
+
+///|
+/// Clean `out/` and build the website for CI (pass `--dev` for development build).
+
+///|
+async fn clean_out_dir(out_dir : String) -> Unit {
+  if !@fs.exists(out_dir) {
+    return
+  }
+  let entries = @fs.readdir(
+    out_dir,
+    include_hidden=false,
+    include_special=false,
+  )
+  for entry in entries {
+    let entry_path = @path.Path(out_dir).join(@path.Path(entry)).to_string()
+    @fs.remove(entry_path, recursive=true, allow_missing=true)
+  }
+}
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() > 1 && (args[1] == "--help" || args[1] == "-h") {
+    println("Usage: moon run scripts/build-ci.mbtx [-- --dev]")
+    return
+  }
+  let is_dev = args.length() > 1 && args[1] == "--dev"
+  try {
+    clean_out_dir("out")
+    ignore(
+      @process.run(
+        "yarn",
+        [],
+        cwd="website",
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    let build_cmd = if is_dev { "build-dev" } else { "build" }
+    ignore(
+      @process.run(
+        "yarn",
+        [build_cmd],
+        cwd="website",
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+  } catch {
+    @process.CommandFailed(code, ..) => @env.exit(code)
+    err => {
+      @stdio.stderr.text.write("build-ci failed: \{err}\n")
+      @env.exit(1)
+    }
+  }
+}

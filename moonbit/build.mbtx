@@ -1,0 +1,221 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+  "moonbitlang/core/json",
+  "moonbitlang/core/path",
+}
+----
+
+///|
+/// Build the MoonBit parser wasm module and emit `website/src/parsers/moonbit/astserde.wasm.js`.
+
+///|
+async fn eprintln(msg : String) -> Unit {
+  @stdio.stderr.text.write("\{msg}\n")
+}
+
+///|
+fn extract_version_from_moon_mod(content : String) -> String? {
+  for line in content.split("\n") {
+    let trimmed = line.trim()
+    if trimmed.has_prefix("version") {
+      match trimmed.split_once("=") {
+        Some((_, rhs)) => {
+          let val = rhs.trim()
+          if val.has_prefix("\"") && val.has_suffix("\"") && val.length() >= 2 {
+            let unquoted = val[1:val.length() - 1].to_owned()
+            if !unquoted.is_empty() {
+              return Some(unquoted)
+            }
+          }
+        }
+        None => ()
+      }
+    }
+  }
+  None
+}
+
+///|
+async fn resolve_moonbit_dir() -> (String, String) {
+  if @fs.exists("moon.mod.json") || @fs.exists("moon.mod") {
+    (".", "../website/src/parsers/moonbit/astserde.wasm.js")
+  } else if @fs.exists("moonbit/moon.mod.json") ||
+    @fs.exists("moonbit/moon.mod") {
+    ("moonbit", "website/src/parsers/moonbit/astserde.wasm.js")
+  } else {
+    eprintln(
+      "[build.mbtx] could not locate moonbit/ module (moon.mod.json or moon.mod)",
+    )
+    @env.exit(1)
+  }
+}
+
+///|
+async fn read_parser_version(moonbit_dir : String) -> String {
+  let json_path = @path.Path(moonbit_dir)
+    .join(@path.Path(".mooncakes/moonbitlang/parser/moon.mod.json"))
+    .to_string()
+  if @fs.exists(json_path) {
+    try {
+      let parsed = @json.parse(@fs.read_text(json_path))
+      match parsed {
+        Object(map) =>
+          match map.get("version") {
+            Some(String(v)) if !v.is_empty() => return v
+            _ => ()
+          }
+        _ => ()
+      }
+    } catch {
+      err =>
+        eprintln(
+          "[build.mbtx] failed to read version, using \"unknown\": \{err}",
+        )
+    }
+  }
+  let mod_path = @path.Path(moonbit_dir)
+    .join(@path.Path(".mooncakes/moonbitlang/parser/moon.mod"))
+    .to_string()
+  if @fs.exists(mod_path) {
+    try {
+      match extract_version_from_moon_mod(@fs.read_text(mod_path)) {
+        Some(v) => return v
+        None => ()
+      }
+    } catch {
+      err =>
+        eprintln(
+          "[build.mbtx] failed to read version, using \"unknown\": \{err}",
+        )
+    }
+  } else if !@fs.exists(json_path) {
+    eprintln(
+      "[build.mbtx] failed to read version, using \"unknown\": parser manifest not found",
+    )
+  }
+  "unknown"
+}
+
+///|
+async fn emit_wasm_js(
+  wasm_file : String,
+  wasm_js_file : String,
+  version : String,
+) -> Unit {
+  if !@fs.exists(wasm_file) {
+    eprintln("[build.mbtx] wasm file not found: \{wasm_file}")
+    @env.exit(1)
+  }
+  let bytes = @fs.read_binary(wasm_file)
+  let buf = StringBuilder(capacity=bytes.length() * 4 + 256)
+  buf.write_string("// astserde.js version: ")
+  buf.write_string(version)
+  buf.write_string("\nconst binary = new Uint8Array([")
+  for i, b in bytes {
+    if i > 0 {
+      buf.write_char(',')
+    }
+    buf.write_string(b.to_int().to_string())
+  }
+  buf.write_string("]);\n const version = '")
+  buf.write_string(version)
+  buf.write_string("';\nexport default { binary: binary, version: version };\n")
+  @fs.write_text(wasm_js_file, buf.to_string(), create_mode=CreateOrTruncate)
+  println(
+    "[build.mbtx] wrote \{wasm_js_file} (bytes=\{bytes.length()}, version=\{version})",
+  )
+}
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() > 1 && (args[1] == "--help" || args[1] == "-h") {
+    println("Usage: moon run moonbit/build.mbtx")
+    println(
+      "Builds the MoonBit wasm-gc parser and writes website/src/parsers/moonbit/astserde.wasm.js.",
+    )
+    return
+  }
+  let (moonbit_dir, wasm_js_file) = resolve_moonbit_dir()
+  try {
+    let moon_mod_json = @path.Path(moonbit_dir)
+      .join(@path.Path("moon.mod.json"))
+      .to_string()
+    if @fs.exists(moon_mod_json) {
+      let parsed = @json.parse(@fs.read_text(moon_mod_json))
+      match parsed {
+        Object(map) => {
+          map.remove("deps")
+          @fs.write_text(
+            moon_mod_json,
+            Json::object(map).stringify(indent=2),
+            create_mode=CreateOrTruncate,
+          )
+        }
+        _ => ()
+      }
+    }
+    ignore(
+      @process.run(
+        "moon",
+        ["update"],
+        cwd=moonbit_dir,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    ignore(
+      @process.run(
+        "moon",
+        ["add", "moonbitlang/parser"],
+        cwd=moonbit_dir,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    ignore(
+      @process.run(
+        "moon",
+        ["install"],
+        cwd=moonbit_dir,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    ignore(
+      @process.run(
+        "moon",
+        ["build", "--target", "wasm-gc"],
+        cwd=moonbit_dir,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+  } catch {
+    err => {
+      eprintln("[build.mbtx] moon build failed: \{err}")
+      @env.exit(1)
+    }
+  }
+  let build_wasm = @path.Path(moonbit_dir)
+    .join(@path.Path("_build/wasm-gc/release/build/tool.wasm"))
+    .to_string()
+  let target_wasm = @path.Path(moonbit_dir)
+    .join(@path.Path("target/wasm-gc/release/build/tool.wasm"))
+    .to_string()
+  let wasm_file = if @fs.exists(build_wasm) { build_wasm } else { target_wasm }
+  let version = read_parser_version(moonbit_dir)
+  emit_wasm_js(wasm_file, wasm_js_file, version)
+}

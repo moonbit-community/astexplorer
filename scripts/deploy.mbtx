@@ -1,0 +1,67 @@
+----
+import {
+  "moonbitlang/core/async",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+}
+----
+
+///|
+/// Push a git branch to a remote after verifying a clean working tree and a 5-second countdown.
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() > 1 && (args[1] == "--help" || args[1] == "-h") {
+    println("Usage: moon run scripts/deploy.mbtx -- [remote] [branch]")
+    return
+  }
+  let remote = if args.length() > 1 && !args[1].is_empty() {
+    args[1]
+  } else {
+    "server"
+  }
+  let branch = if args.length() > 2 && !args[2].is_empty() {
+    args[2]
+  } else {
+    "master"
+  }
+  try {
+    let diff_res = @process.run("git", ["diff", "--quiet"], accepted_exit_code=code => {
+      code == 0 || code == 1
+    })
+    let cached_res = @process.run("git", ["diff", "--cached", "--quiet"], accepted_exit_code=code => {
+      code == 0 || code == 1
+    })
+    if diff_res.exit_code != 0 || cached_res.exit_code != 0 {
+      @stdio.stderr.text.write(
+        "You have uncommitted changes, you probably don't want to update the server.\n",
+      )
+      @env.exit(1)
+    }
+    for i = 5; i >= 1; i = i - 1 {
+      @stdio.stdout.text.write(
+        "\rPushing '\{branch}' to '\{remote}' in \{i} ...",
+      )
+      @async.sleep(1000)
+    }
+    @stdio.stdout.text.write("\nPushing...\n")
+    ignore(
+      @process.run(
+        "git",
+        ["push", remote, branch],
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+  } catch {
+    @process.CommandFailed(code, ..) => @env.exit(code)
+    err => {
+      @stdio.stderr.text.write("deploy failed: \{err}\n")
+      @env.exit(1)
+    }
+  }
+}

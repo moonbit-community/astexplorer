@@ -1,0 +1,80 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+  "moonbitlang/core/path",
+}
+----
+
+///|
+/// Verify that cached build artifacts in `source_dir` do not conflict with
+/// existing files in `target_dir`.
+
+///|
+async fn is_regular_file(path : String) -> Bool {
+  try @fs.kind(path, follow_symlink=true) == Regular catch {
+    _ => false
+  }
+}
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() > 1 && (args[1] == "--help" || args[1] == "-h") {
+    println(
+      "Usage: moon run scripts/check-conflicts.mbtx -- <source_dir> <target_dir>",
+    )
+    return
+  }
+  if args.length() < 3 {
+    @stdio.stderr.text.write(
+      "Usage: moon run scripts/check-conflicts.mbtx -- <source_dir> <target_dir>\n",
+    )
+    @env.exit(1)
+  }
+  let source_dir = args[1]
+  let target_dir = args[2]
+  let entries = @fs.readdir(
+    source_dir,
+    include_hidden=false,
+    include_special=false,
+    sort=true,
+  ) catch {
+    err => {
+      @stdio.stderr.text.write("check-conflicts failed: \{err}\n")
+      @env.exit(1)
+    }
+  }
+  let mut conflict = false
+  for source_file in entries {
+    let target_path = @path.Path(target_dir)
+      .join(@path.Path(source_file))
+      .to_string()
+    let source_path = @path.Path(source_dir)
+      .join(@path.Path(source_file))
+      .to_string()
+    if !is_regular_file(target_path) {
+      continue
+    }
+    // These files are allowed to differ since they are not cached.
+    if source_file == "index.html" || source_file == "favicon.png" {
+      continue
+    }
+    let differs = if !is_regular_file(source_path) {
+      true
+    } else {
+      try @fs.read_binary(target_path) != @fs.read_binary(source_path) catch {
+        _ => true
+      }
+    }
+    if differs {
+      println("File '\{source_file}' already exists but has different content.")
+      conflict = true
+    }
+  }
+  if conflict {
+    println("Bump the cache breaker.")
+    @env.exit(1)
+  }
+}

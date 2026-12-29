@@ -35,8 +35,7 @@ jobs:
         run: |
           moon version
           cd moonbit
-          npm install
-          node build.js
+          moon run build.mbtx
          
       - name: Build website
         run: |

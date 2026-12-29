@@ -1,0 +1,359 @@
+----
+import {
+  "moonbitlang/core/async/fs",
+  "moonbitlang/core/async/process",
+  "moonbitlang/core/async/stdio",
+  "moonbitlang/core/env",
+  "moonbitlang/core/path",
+  "moonbitlang/core/string",
+}
+----
+
+///|
+/// Build the website into a git worktree for the target branch, verify cache-breaker
+/// safety, and optionally bump `website/CACHE_BREAKER` and commit changes.
+
+///|
+enum BuildOutcome {
+  Ok
+  Conflict
+}
+
+///|
+async fn is_worktree_dirty(cwd : String) -> Bool {
+  let diff_res = @process.run("git", ["diff", "--quiet"], cwd~, accepted_exit_code=code => {
+    code == 0 || code == 1
+  })
+  let cached_res = @process.run("git", ["diff", "--cached", "--quiet"], cwd~, accepted_exit_code=code => {
+    code == 0 || code == 1
+  })
+  diff_res.exit_code != 0 || cached_res.exit_code != 0
+}
+
+///|
+async fn cleanup(working_dir : String, target_path : String) -> Unit {
+  if @fs.exists(target_path) {
+    println("Cleaning up worktree")
+    ignore(
+      @process.run(
+        "git",
+        ["worktree", "remove", "-f", target_path],
+        cwd=working_dir,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+  }
+}
+
+///|
+async fn clean_out_dir(out_dir : String) -> Unit {
+  if !@fs.exists(out_dir) {
+    return
+  }
+  let entries = @fs.readdir(
+    out_dir,
+    include_hidden=false,
+    include_special=false,
+  )
+  for entry in entries {
+    let entry_path = @path.Path(out_dir).join(@path.Path(entry)).to_string()
+    @fs.remove(entry_path, recursive=true, allow_missing=true)
+  }
+}
+
+///|
+async fn copy_recursive(src : String, dst : String) -> Unit {
+  match @fs.kind(src, follow_symlink=true) {
+    Directory => {
+      @fs.mkdir(dst, recursive=true, allow_existing=true)
+      let entries = @fs.readdir(src, include_hidden=true, include_special=false)
+      for entry in entries {
+        let src_child = @path.Path(src).join(@path.Path(entry)).to_string()
+        let dst_child = @path.Path(dst).join(@path.Path(entry)).to_string()
+        copy_recursive(src_child, dst_child)
+      }
+    }
+    _ => {
+      let bytes = @fs.read_binary(src)
+      @fs.write_binary(dst, bytes, create_mode=CreateOrTruncate)
+    }
+  }
+}
+
+///|
+async fn ask_yes_no(prompt : String) -> Bool {
+  println(prompt)
+  match @stdio.stdin.text.read_line() {
+    Some(answer) => {
+      let trimmed = answer.trim()
+      trimmed.has_prefix("y") || trimmed.has_prefix("Y")
+    }
+    None => false
+  }
+}
+
+///|
+async fn ask_commit(cwd : String, message : String) -> Bool {
+  if ask_yes_no("Commit changes (y/n)") {
+    ignore(
+      @process.run(
+        "git",
+        ["add", "."],
+        cwd~,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    ignore(
+      @process.run(
+        "git",
+        ["commit", "-m", message],
+        cwd~,
+        stdin=Inherit,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    true
+  } else {
+    false
+  }
+}
+
+///|
+async fn bump_cache_breaker(working_dir : String) -> Bool {
+  let cache_breaker_file = @path.Path(working_dir)
+    .join(@path.Path("website/CACHE_BREAKER"))
+    .to_string()
+  let old_text = @fs.read_text(cache_breaker_file)
+  let old_num = @string.parse_int(old_text.trim())
+  let new_num = old_num + 1
+  @fs.write_text(
+    cache_breaker_file,
+    "\{new_num}\n",
+    create_mode=CreateOrTruncate,
+  )
+  println("New cache breaker: \{new_num}")
+  ignore(
+    @process.run(
+      "git",
+      ["diff"],
+      cwd=working_dir,
+      stdout=Inherit,
+      stderr=Inherit,
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  let committed = ask_commit(working_dir, "Bump cache breaker") catch {
+    _ => false
+  }
+  if committed {
+    true
+  } else {
+    @fs.write_text(
+      cache_breaker_file,
+      "\{old_num}\n",
+      create_mode=CreateOrTruncate,
+    )
+    false
+  }
+}
+
+///|
+async fn build(
+  working_dir : String,
+  target_path : String,
+  branch : String,
+) -> BuildOutcome {
+  ignore(
+    @process.run(
+      "git",
+      ["worktree", "add", target_path, branch],
+      cwd=working_dir,
+      stdin=Inherit,
+      stdout=Inherit,
+      stderr=Inherit,
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  println("Building...")
+  let out_dir = @path.Path(working_dir).join(@path.Path("out")).to_string()
+  clean_out_dir(out_dir)
+  let website_dir = @path.Path(working_dir)
+    .join(@path.Path("website"))
+    .to_string()
+  ignore(
+    @process.run(
+      "yarn",
+      [],
+      cwd=website_dir,
+      stdin=Inherit,
+      stdout=Inherit,
+      stderr=Inherit,
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  ignore(
+    @process.run(
+      "yarn",
+      ["build"],
+      cwd=website_dir,
+      stdin=Inherit,
+      stdout=Inherit,
+      stderr=Inherit,
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  println("Copying artifacts...")
+  if @fs.exists(out_dir) {
+    let entries = @fs.readdir(
+      out_dir,
+      include_hidden=false,
+      include_special=false,
+    )
+    for entry in entries {
+      let src = @path.Path(out_dir).join(@path.Path(entry)).to_string()
+      let dst = @path.Path(target_path).join(@path.Path(entry)).to_string()
+      copy_recursive(src, dst)
+    }
+  }
+  copy_recursive(
+    @path.Path(working_dir).join(@path.Path("README.md")).to_string(),
+    @path.Path(target_path).join(@path.Path("README.md")).to_string(),
+  )
+  copy_recursive(
+    @path.Path(working_dir).join(@path.Path("CNAME")).to_string(),
+    @path.Path(target_path).join(@path.Path("CNAME")).to_string(),
+  )
+  ignore(
+    @process.run(
+      "git",
+      ["add", "-A"],
+      cwd=target_path,
+      stdout=Inherit,
+      stderr=Inherit,
+      accepted_exit_code=code => code == 0,
+    ),
+  )
+  if !is_worktree_dirty(target_path) {
+    println("No changes, nothing to commit...")
+    return Ok
+  }
+  let status_res = @process.run(
+    "git",
+    ["status", "--short"],
+    cwd=target_path,
+    stdout=Collect,
+    stderr=Inherit,
+    accepted_exit_code=code => code == 0,
+  )
+  let status_text = status_res.stdout_text()
+  let mut modified_files = 0
+  for line in status_text.split("\n") {
+    if line.contains("M ") && !line.contains("README") {
+      modified_files += 1
+    }
+  }
+  if modified_files != 1 {
+    println(
+      "More than one file was modified. This probably implies that an existing JS file was updated, which breaks clients because of long term caching. Update the cache breaker instead.",
+    )
+    println("Changes in this build:")
+    ignore(
+      @process.run(
+        "git",
+        ["status"],
+        cwd=target_path,
+        stdout=Inherit,
+        stderr=Inherit,
+        accepted_exit_code=code => code == 0,
+      ),
+    )
+    println("Not committing changes")
+    Conflict
+  } else {
+    ignore(ask_commit(target_path, "Update site"))
+    Ok
+  }
+}
+
+///|
+fn main {
+  let args = @env.args()
+  if args.length() > 1 && (args[1] == "--help" || args[1] == "-h") {
+    println("Usage: moon run scripts/build-site.mbtx -- [branch]")
+    return
+  }
+  let branch = if args.length() > 1 && !args[1].is_empty() {
+    args[1]
+  } else {
+    "website-latest"
+  }
+  let working_dir = @fs.realpath(".")
+  let base_name = @path.Path(working_dir).basename().to_owned()
+  let target_path = @path.Path(working_dir)
+    .dirname()
+    .join(@path.Path("\{base_name}_\{branch}"))
+    .to_string()
+  let dirty = is_worktree_dirty(working_dir) catch {
+    @process.CommandFailed(code, ..) => @env.exit(code)
+    err => {
+      @stdio.stderr.text.write("build-site failed: \{err}\n")
+      @env.exit(1)
+    }
+  }
+  if dirty {
+    @stdio.stderr.text.write(
+      "Cannot build, your index contains uncommitted changes.\n",
+    )
+    @env.exit(1)
+  }
+  let mut exit_code = 0
+  try {
+    match build(working_dir, target_path, branch) {
+      Ok => ()
+      Conflict =>
+        if ask_yes_no("Do you want to bump the cache breaker (y/n) ?") {
+          cleanup(working_dir, target_path)
+          if bump_cache_breaker(working_dir) {
+            match build(working_dir, target_path, branch) {
+              Ok => ()
+              Conflict => exit_code = 123
+            }
+          } else {
+            println(
+              "Not bumping cache breaker, either due error or user choice",
+            )
+          }
+        }
+    }
+  } catch {
+    @process.CommandFailed(code, ..) => exit_code = code
+    err => {
+      @stdio.stderr.text.write("build-site failed: \{err}\n")
+      exit_code = 1
+    }
+  }
+  cleanup(working_dir, target_path) catch {
+    @process.CommandFailed(code, ..) => {
+      @stdio.stderr.text.write("cleanup failed with exit code \{code}\n")
+      if exit_code == 0 {
+        exit_code = code
+      }
+    }
+    err => {
+      @stdio.stderr.text.write("cleanup failed: \{err}\n")
+      if exit_code == 0 {
+        exit_code = 1
+      }
+    }
+  }
+  if exit_code != 0 {
+    @env.exit(exit_code)
+  }
+}
